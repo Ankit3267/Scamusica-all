@@ -250,6 +250,13 @@ public class CrossfadeEngine {
      * Starts the crossfade transition between activePlayer and standbyPlayer.
      */
     public synchronized void startCrossfade() {
+        startCrossfade(this.crossfadeDurationMs);
+    }
+
+    /**
+     * Starts the crossfade transition between activePlayer and standbyPlayer using a custom duration.
+     */
+    public synchronized void startCrossfade(int durationMs) {
         if (isCrossfading) {
             return;
         }
@@ -295,7 +302,8 @@ public class CrossfadeEngine {
 
             // 2. Schedule gradual volume fade (50ms interval)
             final int tickMs = 50;
-            final int totalSteps = Math.max(1, crossfadeDurationMs / tickMs);
+            final int effectiveDurationMs = Math.max(500, durationMs);
+            final int totalSteps = Math.max(1, effectiveDurationMs / tickMs);
             final AtomicInteger currentStep = new AtomicInteger(0);
 
             if (fadeTask != null && !fadeTask.isDone()) {
@@ -354,14 +362,7 @@ public class CrossfadeEngine {
         }
 
         try {
-            // Set final volume state
-            outgoingPlayer.audio().setVolume(0);
-            incomingPlayer.audio().setVolume(com.musicplayer.scamusica.controller.PlayerController.toSafeVlcVolume(targetVolume));
-
-            // Stop outgoing player
-            outgoingPlayer.controls().stop();
-
-            // Swap player references
+            // Swap player references BEFORE stopping outgoingPlayer so its stopped() event is ignored
             MediaPlayer tempPlayer = activePlayer;
             activePlayer = standbyPlayer;
             standbyPlayer = tempPlayer;
@@ -372,6 +373,13 @@ public class CrossfadeEngine {
 
             activeTempFile = incomingTempFile;
             isCrossfading = false;
+
+            // Set final volume state
+            outgoingPlayer.audio().setVolume(0);
+            incomingPlayer.audio().setVolume(com.musicplayer.scamusica.controller.PlayerController.toSafeVlcVolume(targetVolume));
+
+            // Stop outgoing player
+            outgoingPlayer.controls().stop();
 
             AppLogger.log("[CrossfadeEngine] Crossfade complete! Swapped active player.");
 

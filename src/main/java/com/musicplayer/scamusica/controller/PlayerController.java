@@ -153,6 +153,8 @@ public class PlayerController extends Application {
     private List<Integer> currentDownloadSequence = new ArrayList<>();
     private java.util.Map<Integer, String> idToStyleMap = new java.util.HashMap<>();
     private List<PlaylistSequence> currentSequences = new ArrayList<>();
+    private volatile boolean isSequenceFadeInPending = false;
+    private volatile boolean isSequenceSwitching = false;
 
     private AdScheduler adScheduler;
     private AdPlayer adPlayer;
@@ -374,14 +376,32 @@ public class PlayerController extends Application {
             }
         }
 
-        playlistMaster.addAll(tempList);
-        playlistCurrent[0] = playlistMaster.get(0);
+        try {
+            List<PlaylistSequence> apiSeqs = apiService.fetchPlaylistSequences();
+            if (apiSeqs != null && !apiSeqs.isEmpty()) {
+                currentSequences = new ArrayList<>(apiSeqs);
+            }
+        } catch (Exception ignored) {}
+        dropdownUtil.setSequenceLookup(this::findSequenceByTitle);
+
+        List<String> selectableTitles = getSelectableDropdownTitles();
+        if (selectableTitles.isEmpty()) {
+            selectableTitles = new ArrayList<>(tempList);
+        }
+        playlistMaster.addAll(selectableTitles);
+
+        String initialTarget = resolveTargetSequenceTitle();
+        playlistCurrent[0] = (initialTarget != null) ? initialTarget : playlistMaster.get(0);
+        if (!playlistMaster.contains(playlistCurrent[0])) {
+            playlistMaster.add(playlistCurrent[0]);
+        }
         playlistViewItems.setAll(
                 playlistMaster.stream()
                         .filter(s -> !s.equals(playlistCurrent[0]))
                         .collect(Collectors.toList()));
 
         playlistPill = dropdownUtil.createPlaylistPill(playlistCurrent[0]);
+        dropdownUtil.updatePillVisual(playlistPill, playlistCurrent[0]);
         playlistDropdownCard = dropdownUtil.createDropdownCard(playlistViewItems, playlistCurrent, playlistMaster,
                 playlistPill);
 
@@ -496,7 +516,7 @@ public class PlayerController extends Application {
                 " Arabic', 'Noto Sans Devanagari';");
         albumUtil.bindImageSize(img, scene, progressRow, titleCentered);
 
-        dropdownUtil.setupDropdownHandlers(
+        dropdownUtil.setupDropdownHandlersWithValidation(
                 playlistPill,
                 playlistDropdownCard,
                 playlistMaster,
@@ -507,25 +527,48 @@ public class PlayerController extends Application {
                 img,
                 this::hideDropdown,
                 selectedPlaylistName -> {
-                    currentPlaylistName = selectedPlaylistName;
+                    PlaylistSequence selectedSeq = findSequenceByTitle(selectedPlaylistName);
+                    if (selectedSeq != null && (selectedSeq.isNormal() || selectedSeq.isDefault())) {
+                        PlaylistSequence activeScheduled = getActiveScheduledSequence();
+                        if (activeScheduled != null) {
+                            Platform.runLater(() -> {
+                                String lang = LanguageManager.getLangCode();
+                                String alertTitle = "es".equals(lang) ? "Secuencia Programada Activa" : "Scheduled Sequence Active";
+                                String alertHeader = "es".equals(lang) ? "No se puede activar la secuencia normal" : "Cannot activate normal sequence";
+                                String alertMessage = "es".equals(lang)
+                                        ? "La secuencia programada \"" + activeScheduled.getTitle() + "\" está activa actualmente.\nPara activar una secuencia normal, primero debe quitar la programación de la secuencia activa."
+                                        : "The scheduled sequence \"" + activeScheduled.getTitle() + "\" is currently active.\nTo activate a normal sequence, you must first remove the schedule from the active sequence.";
+
+                                Alert alert = new Alert(Alert.AlertType.WARNING);
+                                alert.setTitle(alertTitle);
+                                alert.setHeaderText(alertHeader);
+                                alert.setContentText(alertMessage);
+                                alert.showAndWait();
+                            });
+                            return false;
+                        }
+
+                        if (selectedSeq.isDefault()) {
+                            asyncExecutor.submit(() -> apiService.deactivateNormalSequence());
+                            for (PlaylistSequence s : currentSequences) {
+                                s.setActiveNormal(false);
+                            }
+                        } else {
+                            if (selectedSeq.getId() != null) {
+                                final int sId = selectedSeq.getId();
+                                asyncExecutor.submit(() -> apiService.activateNormalSequence(sId));
+                            }
+                            for (PlaylistSequence s : currentSequences) {
+                                s.setActiveNormal(s == selectedSeq);
+                            }
+                        }
+                    }
+
                     prefs.remove(PREF_RESUME_PLAYLIST);
                     prefs.remove(PREF_RESUME_TRACK_ID);
                     prefs.remove(PREF_RESUME_TIME);
-                    try {
-                        loadPlaylistAndStart(
-                                selectedPlaylistName,
-                                albumHeading,
-                                titleCentered,
-                                progressSlider,
-                                leftTime,
-                                rightTime,
-                                controlsWrapper,
-                                bottomBar,
-                                downloadLabel,
-                                true);
-                    } catch (URISyntaxException e) {
-                        throw new RuntimeException(e);
-                    }
+                    switchToSequenceWithFade(selectedPlaylistName);
+                    return true;
                 });
 
         primaryStage.titleProperty().bind(
@@ -732,6 +775,52 @@ public class PlayerController extends Application {
                 AppLogger.log("[TEMP] Sweep error: " + e.getMessage());
             }
         }, 30, 30, java.util.concurrent.TimeUnit.MINUTES);
+
+        // Start WebSocket listener for real-time remote commands
+        try {
+            WebSocketListener.getInstance().setMessageHandler(msg -> {
+                try {
+                    if (!msg.has("type")) return;
+                    String type = msg.get("type").getAsString();
+                    if ("ACTIVATE_NORMAL_SEQUENCE".equals(type)) {
+                        String targetTitle = msg.has("sequenceTitle") && !msg.get("sequenceTitle").isJsonNull()
+                                ? msg.get("sequenceTitle").getAsString() : null;
+                        if (targetTitle != null && !targetTitle.equals(currentPlaylistName)) {
+                            PlaylistSequence activeScheduled = getActiveScheduledSequence();
+                            if (activeScheduled == null) {
+                                AppLogger.log("[WS] Received ACTIVATE_NORMAL_SEQUENCE: " + targetTitle);
+                                apiService.clearCache();
+                                if (currentSequences != null) {
+                                    for (PlaylistSequence s : currentSequences) {
+                                        s.setActiveNormal(targetTitle.equals(s.getTitle()));
+                                    }
+                                }
+                                Platform.runLater(() -> switchToSequenceWithFade(targetTitle));
+                            } else {
+                                AppLogger.log("[WS] Blocked normal activation because scheduled sequence is active: " + activeScheduled.getTitle());
+                            }
+                        }
+                    } else if ("DEACTIVATE_NORMAL_SEQUENCE".equals(type)) {
+                        AppLogger.log("[WS] Received DEACTIVATE_NORMAL_SEQUENCE");
+                        apiService.clearCache();
+                        if (currentSequences != null) {
+                            for (PlaylistSequence s : currentSequences) {
+                                s.setActiveNormal(false);
+                            }
+                        }
+                        String fallbackTitle = resolveTargetSequenceTitle();
+                        if (fallbackTitle != null && !fallbackTitle.equals(currentPlaylistName)) {
+                            Platform.runLater(() -> switchToSequenceWithFade(fallbackTitle));
+                        }
+                    }
+                } catch (Exception e) {
+                    AppLogger.log("[WS] Error handling message: " + e.getMessage());
+                }
+            });
+            startupDelayer.schedule(() -> WebSocketListener.getInstance().start(), 5, TimeUnit.SECONDS);
+        } catch (Exception wsEx) {
+            AppLogger.log("[PlayerController] Failed to initialize WebSocketListener: " + wsEx.getMessage());
+        }
     }
 
     private void syncWithServer() {
@@ -852,29 +941,35 @@ public class PlayerController extends Application {
                 return; // Stop further sync
             }
 
-            List<String> newSequences = serverTitles.stream()
-                    .filter(title -> !playlistMaster.contains(title))
-                    .collect(Collectors.toList());
+            List<String> selectableTitles = getSelectableDropdownTitles();
+            String targetSequenceTitle = resolveTargetSequenceTitle();
 
             boolean sequenceSwitched = false;
             String nextSequence = null;
 
-            if (!newSequences.isEmpty()) {
-                nextSequence = newSequences.get(0);
-                AppLogger.log("[SYNC] New sequence(s) added detected! Switching immediately to: " + nextSequence);
-                sequenceSwitched = true;
-            } else if (currentPlaylistName != null && !serverTitles.contains(currentPlaylistName)) {
-                if (!serverTitles.isEmpty()) {
-                    nextSequence = serverTitles.get(0);
-                    AppLogger.log("[SYNC] Current sequence removed detected! Switching to fallback: " + nextSequence);
+            if (currentPlaylistName == null || !serverTitles.contains(currentPlaylistName)) {
+                if (targetSequenceTitle != null) {
+                    nextSequence = targetSequenceTitle;
+                    AppLogger.log("[SYNC] Current sequence missing/null. Switching to target: " + nextSequence);
                     sequenceSwitched = true;
                 }
+            } else if (targetSequenceTitle != null && !targetSequenceTitle.equals(currentPlaylistName)) {
+                nextSequence = targetSequenceTitle;
+                AppLogger.log("[SYNC] Active sequence state changed on server. Switching to: " + nextSequence);
+                sequenceSwitched = true;
             }
 
-            if (!serverTitles.equals(playlistMaster)) {
-                playlistMaster.clear();
-                playlistMaster.addAll(serverTitles);
-                AppLogger.log("[SYNC] Playlist titles updated: " + serverTitles.size());
+            if (!selectableTitles.equals(playlistMaster)) {
+                final List<String> updatedMaster = new ArrayList<>(selectableTitles);
+                Platform.runLater(() -> {
+                    playlistMaster.clear();
+                    playlistMaster.addAll(updatedMaster);
+                    playlistViewItems.setAll(
+                            playlistMaster.stream()
+                                    .filter(s -> !s.equals(playlistCurrent[0]))
+                                    .collect(Collectors.toList()));
+                });
+                AppLogger.log("[SYNC] Selectable dropdown titles updated: " + selectableTitles.size());
             }
 
             // ✅ Cleanup orphaned sequence folders (runs on background thread)
@@ -888,12 +983,15 @@ public class PlayerController extends Application {
             });
 
             if (sequenceSwitched && nextSequence != null) {
-                switchToSequence(nextSequence);
+                switchToSequenceWithFade(nextSequence);
                 return; // Sequence switched, skip track sync for old sequence
             }
             
             Platform.runLater(() -> {
                 try {
+                    if (playlistPill != null && playlistCurrent[0] != null) {
+                        dropdownUtil.updatePillVisual(playlistPill, playlistCurrent[0]);
+                    }
                     playlistViewItems.setAll(
                             playlistMaster.stream()
                                     .filter(s -> !s.equals(playlistCurrent[0]))
@@ -1113,32 +1211,318 @@ public class PlayerController extends Application {
         }
     }
 
-    private void checkAndApplySequenceSchedule() {
-        if (currentSequences == null || currentSequences.isEmpty()) return;
-
-        java.time.LocalTime now = java.time.LocalTime.now(java.time.ZoneId.of("UTC"));
-        PlaylistSequence activeSequence = null;
-
+    private PlaylistSequence findSequenceByTitle(String title) {
+        if (title == null || currentSequences == null) return null;
         for (PlaylistSequence seq : currentSequences) {
-            if (seq.getStartTime() != null && seq.getEndTime() != null) {
+            if (title.equals(seq.getTitle())) {
+                return seq;
+            }
+        }
+        return null;
+    }
+
+    private PlaylistSequence getActiveScheduledSequence() {
+        if (currentSequences == null || currentSequences.isEmpty()) return null;
+        java.time.LocalTime now = java.time.LocalTime.now(java.time.ZoneId.of("UTC"));
+        for (PlaylistSequence seq : currentSequences) {
+            if (seq.isScheduled() && seq.getStartTime() != null && seq.getEndTime() != null) {
                 try {
                     java.time.LocalTime start = java.time.LocalTime.parse(seq.getStartTime());
                     java.time.LocalTime end = java.time.LocalTime.parse(seq.getEndTime());
-                    if (!now.isBefore(start) && now.isBefore(end)) {
-                        activeSequence = seq;
-                        break;
+                    boolean isActive;
+                    if (start.isBefore(end)) {
+                        isActive = !now.isBefore(start) && now.isBefore(end);
+                    } else {
+                        // Crosses midnight
+                        isActive = !now.isBefore(start) || now.isBefore(end);
+                    }
+                    if (isActive) {
+                        return seq;
                     }
                 } catch (Exception ex) {
-                    AppLogger.log("[SequenceScheduler] Failed to parse schedule time: " + ex.getMessage());
+                    AppLogger.log("[PlayerController] Failed to parse schedule time: " + ex.getMessage());
                 }
             }
         }
+        return null;
+    }
 
-        if (activeSequence != null && activeSequence.getTitle() != null 
-            && !activeSequence.getTitle().equals(currentPlaylistName)) {
-            AppLogger.log("[SequenceScheduler] Scheduled time reached! Switching to sequence: " + activeSequence.getTitle());
-            switchToSequence(activeSequence.getTitle());
+    private PlaylistSequence getActiveNormalSequence() {
+        if (currentSequences == null || currentSequences.isEmpty()) return null;
+        for (PlaylistSequence seq : currentSequences) {
+            if (seq.isNormal() && seq.isActiveNormal()) {
+                return seq;
+            }
         }
+        return null;
+    }
+
+    private List<String> getSelectableDropdownTitles() {
+        List<String> titles = new ArrayList<>();
+        if (currentSequences == null || currentSequences.isEmpty()) return titles;
+
+        PlaylistSequence activeScheduled = getActiveScheduledSequence();
+        String activeScheduledTitle = (activeScheduled != null) ? activeScheduled.getTitle() : null;
+
+        for (PlaylistSequence seq : currentSequences) {
+            if (seq.getTitle() == null || seq.getTitle().trim().isEmpty()) continue;
+            if (seq.isNormal()) {
+                if (!titles.contains(seq.getTitle())) {
+                    titles.add(seq.getTitle());
+                }
+            } else if (seq.isDefault() && activeScheduled == null) {
+                if (!titles.contains(seq.getTitle())) {
+                    titles.add(seq.getTitle());
+                }
+            } else if (seq.isScheduled() && activeScheduledTitle != null && activeScheduledTitle.equals(seq.getTitle())) {
+                if (!titles.contains(seq.getTitle())) {
+                    titles.add(seq.getTitle());
+                }
+            }
+        }
+        return titles;
+    }
+
+    private String resolveTargetSequenceTitle() {
+        if (currentSequences == null || currentSequences.isEmpty()) return null;
+
+        // 1. Active scheduled sequence takes highest priority
+        PlaylistSequence activeScheduled = getActiveScheduledSequence();
+        if (activeScheduled != null && activeScheduled.getTitle() != null) {
+            return activeScheduled.getTitle();
+        }
+
+        // 2. Explicitly activated normal sequence
+        PlaylistSequence activeNormal = getActiveNormalSequence();
+        if (activeNormal != null && activeNormal.getTitle() != null) {
+            return activeNormal.getTitle();
+        }
+
+        // 3. Default sequence fallback when nothing is scheduled or activated
+        for (PlaylistSequence seq : currentSequences) {
+            if (seq.isDefault() && seq.getTitle() != null) {
+                return seq.getTitle();
+            }
+        }
+
+        // 4. First available non-scheduled sequence, or first sequence
+        for (PlaylistSequence seq : currentSequences) {
+            if (!seq.isScheduled() && seq.getTitle() != null) {
+                return seq.getTitle();
+            }
+        }
+        return currentSequences.get(0).getTitle();
+    }
+
+    private void checkAndApplySequenceSchedule() {
+        if (currentSequences == null || currentSequences.isEmpty()) return;
+
+        PlaylistSequence activeScheduled = getActiveScheduledSequence();
+
+        if (activeScheduled != null && activeScheduled.getTitle() != null) {
+            if (!activeScheduled.getTitle().equals(currentPlaylistName)) {
+                AppLogger.log("[SequenceScheduler] Scheduled time reached! Switching to sequence: " + activeScheduled.getTitle());
+                switchToSequenceWithFade(activeScheduled.getTitle());
+            }
+        } else {
+            // No scheduled sequence active right now.
+            // If current playlist was a scheduled sequence that has ended,
+            // fall back to active normal sequence or Default sequence
+            PlaylistSequence currentSeq = findSequenceByTitle(currentPlaylistName);
+            if (currentSeq != null && currentSeq.isScheduled()) {
+                String fallback = resolveTargetSequenceTitle();
+                if (fallback != null && !fallback.equals(currentPlaylistName)) {
+                    AppLogger.log("[SequenceScheduler] Scheduled sequence ended. Switching to: " + fallback);
+                    switchToSequenceWithFade(fallback);
+                }
+            }
+        }
+    }
+
+    private void switchToSequenceWithFade(String nextSequence) {
+        if (nextSequence == null || nextSequence.equals(currentPlaylistName) || isSequenceSwitching) return;
+        isSequenceSwitching = true;
+
+        uk.co.caprica.vlcj.player.base.MediaPlayer activeMp =
+                (crossfadeEngine != null && crossfadeEngine.getActivePlayer() != null)
+                        ? crossfadeEngine.getActivePlayer()
+                        : vlcPlayer;
+
+        boolean isPlaying = false;
+        try {
+            isPlaying = activeMp != null && activeMp.status().isPlaying();
+        } catch (Exception ignored) {}
+
+        final boolean wasPlaying = isPlaying;
+
+        Thread fadeThread = new Thread(() -> {
+            try {
+                // Pre-fetch tracks & download sequence while current song keeps playing
+                List<PlaylistTrack> fetchedTracks = null;
+                List<Integer> downloadSeq = null;
+                try {
+                    fetchedTracks = apiService.fetchTracksForGenre(nextSequence);
+                    downloadSeq = apiService.fetchDownloadSequenceForGenre(nextSequence);
+                } catch (Exception ignored) {}
+
+                if (!wasPlaying || crossfadeEngine == null || fetchedTracks == null || fetchedTracks.isEmpty()) {
+                    Platform.runLater(() -> {
+                        try {
+                            switchToSequence(nextSequence);
+                        } finally {
+                            isSequenceSwitching = false;
+                        }
+                    });
+                    return;
+                }
+
+                if (downloadSeq == null) {
+                    downloadSeq = new ArrayList<>();
+                }
+
+                final List<PlaylistTrack> reorderedTracks = new ArrayList<>(fetchedTracks);
+                reorderTracksBySequence(reorderedTracks, downloadSeq);
+                final PlaylistTrack firstTrack = reorderedTracks.get(0);
+                final List<Integer> finalDownloadSeq = downloadSeq;
+
+                // Prepare incoming media (decrypt from disk if available, else stream URL)
+                String mediaPath = null;
+                File tempFile = null;
+                try {
+                    File encryptedFile = new File(SONGS_DIR, "song-" + firstTrack.getId() + ".dat");
+                    if (encryptedFile.exists() && encryptedFile.length() > 10_000) {
+                        tempFile = decryptToTemp(encryptedFile);
+                        mediaPath = tempFile.getAbsolutePath();
+                    } else if (NetworkMonitor.getInstance().isOnline() && firstTrack.getUrl() != null) {
+                        String safeUrl = encodeMediaUrl(firstTrack.getUrl());
+                        if (!safeUrl.contains(".mp3")) {
+                            safeUrl += "?ext=.mp3";
+                        }
+                        mediaPath = safeUrl;
+                    }
+                } catch (Exception ex) {
+                    AppLogger.log("[SequenceCrossfade] Failed to prepare first track: " + ex.getMessage());
+                }
+
+                if (mediaPath == null) {
+                    Platform.runLater(() -> {
+                        try {
+                            switchToSequence(nextSequence);
+                        } finally {
+                            isSequenceSwitching = false;
+                        }
+                    });
+                    return;
+                }
+
+                final String finalMediaPath = mediaPath;
+                final File finalTempFile = tempFile;
+                final int targetUiVol = Math.max(0, Math.min(100, (int) prefs.getDouble(PREF_VOLUME, DEFAULT_SAFE_VOLUME)));
+
+                Platform.runLater(() -> {
+                    try {
+                        AppLogger.log("[SequenceCrossfade] Crossfading smoothly into sequence: " + nextSequence
+                                + " (first track: " + firstTrack.getTitle() + ")");
+
+                        crossfadeEngine.cancelCrossfade(true);
+
+                        currentPlaylistName = nextSequence;
+                        playlistCurrent[0] = nextSequence;
+
+                        if (playlistPill != null) {
+                            Label textLabel = (Label) playlistPill.getChildren().get(0);
+                            textLabel.setText(nextSequence);
+                            dropdownUtil.updatePillVisual(playlistPill, nextSequence);
+                        }
+
+                        List<String> selectable = getSelectableDropdownTitles();
+                        if (!selectable.isEmpty()) {
+                            playlistMaster.clear();
+                            playlistMaster.addAll(selectable);
+                        }
+                        playlistViewItems.setAll(
+                                playlistMaster.stream()
+                                        .filter(s -> !s.equals(playlistCurrent[0]))
+                                        .collect(Collectors.toList()));
+
+                        if (downloadManager != null) {
+                            downloadManager.stop();
+                            downloadManager = null;
+                        }
+
+                        synchronized (playQueue) {
+                            playQueue.clear();
+                            playQueue.addAll(reorderedTracks);
+                            currentTrackIndex = -1; // onCrossfadeStarted increments to 0
+                        }
+                        lastServerIds.clear();
+                        currentDownloadSequence = new ArrayList<>(finalDownloadSeq);
+
+                        idToStyleMap.clear();
+                        for (PlaylistTrack t : reorderedTracks) {
+                            idToStyleMap.put(t.getId(), t.getFolderTitle());
+                        }
+                        recomputeGlobalCountAndUpdateUI(false);
+
+                        Set<Integer> validIds = new HashSet<>(finalDownloadSeq);
+                        currentGenreTotalFiles = validIds.size();
+                        currentGenreDownloadedCount.set(countExistingSongFiles(validIds));
+                        updateGenreDownloadLabel(globalDownloadLabel);
+
+                        if (!finalDownloadSeq.isEmpty()) {
+                            downloadManager = new DownloadManager(SONGS_DIR, new DownloadManager.DownloadListener() {
+                                @Override public void onDownloadStarted(int songId, File outputFile) {
+                                    currentFileProgressFraction = 0.0;
+                                    updateGenreDownloadLabel(globalDownloadLabel);
+                                }
+                                @Override public void onDownloadProgress(int songId, long bytesDownloaded, long contentLength) {
+                                    if (contentLength > 0) {
+                                        currentFileProgressFraction = Math.min(1.0, (double) bytesDownloaded / contentLength);
+                                        updateGenreDownloadLabel(globalDownloadLabel);
+                                    }
+                                }
+                                @Override public void onDownloadCompleted(int songId, File outputFile) {
+                                    asyncExecutor.submit(() -> {
+                                        recomputeGlobalCountAndUpdateUI(true);
+                                        currentGenreDownloadedCount.incrementAndGet();
+                                        Platform.runLater(() -> {
+                                            currentFileProgressFraction = 0.0;
+                                            updateGenreDownloadLabel(globalDownloadLabel);
+                                        });
+                                    });
+                                }
+                                @Override public void onDownloadSkipped(int songId, File existingFile) {}
+                                @Override public void onDownloadFailed(int songId, Exception ex) {}
+                                @Override public void onAllDownloadsFinished() {}
+                                @Override public void onCancelled() {}
+                            });
+                            downloadManager.start();
+                            for (PlaylistTrack pt : reorderedTracks) {
+                                if (pt != null && pt.getId() != null && pt.getUrl() != null) {
+                                    downloadManager.registerFallbackUrl(pt.getId(), pt.getUrl());
+                                }
+                            }
+                            for (Integer id : finalDownloadSeq) {
+                                downloadManager.queueDownload(id);
+                            }
+                        }
+
+                        crossfadeEngine.setTargetVolume(targetUiVol);
+                        crossfadeEngine.prepareNextTrack(firstTrack, finalMediaPath, finalTempFile);
+                        crossfadeEngine.startCrossfade(2500);
+                    } catch (Exception e) {
+                        AppLogger.log("[SequenceCrossfade] Crossfade error, falling back: " + e.getMessage());
+                        switchToSequence(nextSequence);
+                    } finally {
+                        isSequenceSwitching = false;
+                    }
+                });
+            } catch (Exception e) {
+                isSequenceSwitching = false;
+            }
+        }, "Sequence-Fade-Thread");
+        fadeThread.setDaemon(true);
+        fadeThread.start();
     }
 
     private void switchToSequence(String nextSequence) {
@@ -1158,6 +1542,7 @@ public class PlayerController extends Application {
                 if (playlistPill != null) {
                     Label textLabel = (Label) playlistPill.getChildren().get(0);
                     textLabel.setText(finalNextSeq);
+                    dropdownUtil.updatePillVisual(playlistPill, finalNextSeq);
                 }
 
                 playQueue.clear();
@@ -1175,6 +1560,11 @@ public class PlayerController extends Application {
                         true
                 );
 
+                List<String> selectable = getSelectableDropdownTitles();
+                if (!selectable.isEmpty()) {
+                    playlistMaster.clear();
+                    playlistMaster.addAll(selectable);
+                }
                 playlistViewItems.setAll(
                         playlistMaster.stream()
                                 .filter(s -> !s.equals(playlistCurrent[0]))
@@ -1887,7 +2277,7 @@ public class PlayerController extends Application {
                                                 "[AUTO-PLAY] Downloaded: " + newGenreCount + "/" + currentGenreTotalFiles);
 
                                         if (vlcPlayer != null && !vlcPlayer.status().isPlaying() && !userPaused) {
-                                            if (consecutiveErrorCount > 3 || newGenreCount >= 2) {
+                                            if (consecutiveErrorCount > 3 || newGenreCount >= 1) {
                                                 try {
                                                     AppLogger.log("[AUTO-PLAY] Resuming playback after downloads.");
                                                     consecutiveErrorCount = 0;
@@ -2213,7 +2603,11 @@ public class PlayerController extends Application {
                         final String finalUrl = localUrl;
 
                         Platform.runLater(() -> {
-
+                            if (isSequenceFadeInPending && vlcPlayer != null) {
+                                try {
+                                    vlcPlayer.audio().setVolume(0);
+                                } catch (Exception ignored) {}
+                            }
                             long savedTime = prefs.getLong(PREF_RESUME_TIME, 0);
                             if (savedTime > 0) {
                                 AppLogger.log("[PLAYER] Resuming from saved time: " + savedTime);
@@ -2376,6 +2770,29 @@ public class PlayerController extends Application {
                         return;
                     }
                     int musicVol = Math.max(0, Math.min(100, (int) prefs.getDouble(PREF_VOLUME, DEFAULT_SAFE_VOLUME)));
+                    if (isSequenceFadeInPending) {
+                        isSequenceFadeInPending = false;
+                        final int expectedVlcVol = toSafeVlcVolume(musicVol);
+                        try {
+                            mediaPlayer.audio().setVolume(0);
+                        } catch (Exception ignored) {}
+                        Thread fadeInThread = new Thread(() -> {
+                            try {
+                                int steps = 20;
+                                for (int i = 1; i <= steps; i++) {
+                                    int vol = (int) Math.round(expectedVlcVol * ((double) i / steps));
+                                    mediaPlayer.audio().setVolume(vol);
+                                    Thread.sleep(60);
+                                }
+                                if (crossfadeEngine != null) {
+                                    crossfadeEngine.setTargetVolume(musicVol);
+                                }
+                            } catch (Exception ignored) {}
+                        }, "Sequence-FadeIn-Thread");
+                        fadeInThread.setDaemon(true);
+                        fadeInThread.start();
+                        return;
+                    }
                     if (asyncExecutor != null) {
                         asyncExecutor.submit(() -> {
                             try {
@@ -2404,7 +2821,7 @@ public class PlayerController extends Application {
                 if (isResumingSongFromAd || (adPlayer != null && (adPlayer.isPlayingAd() || adPlayer.isSongPausedForAds()))) {
                     return;
                 }
-                if (crossfadeEngine != null && mediaPlayer != crossfadeEngine.getActivePlayer()) {
+                if (crossfadeEngine != null && (crossfadeEngine.isCrossfading() || mediaPlayer != crossfadeEngine.getActivePlayer())) {
                     return;
                 }
                 Platform.runLater(() -> {
@@ -2421,7 +2838,7 @@ public class PlayerController extends Application {
 
             @Override
             public void stopped(MediaPlayer mediaPlayer) {
-                if (crossfadeEngine != null && mediaPlayer != crossfadeEngine.getActivePlayer()) {
+                if (crossfadeEngine != null && (crossfadeEngine.isCrossfading() || mediaPlayer != crossfadeEngine.getActivePlayer())) {
                     return;
                 }
                 if (isResumingSongFromAd || (adPlayer != null && (adPlayer.isPlayingAd() || adPlayer.isSongPausedForAds()))) {
@@ -3036,6 +3453,10 @@ public class PlayerController extends Application {
 
         running = false;
 
+        try {
+            WebSocketListener.getInstance().stop();
+        } catch (Exception ignored) {}
+
         if (queueWorkerThread != null) {
             queueWorkerThread.interrupt();
         }
@@ -3160,6 +3581,9 @@ public class PlayerController extends Application {
                 vlcPlayerComponent = crossfadeEngine.getActiveComponent();
                 if (adPlayer != null) {
                     adPlayer.setMediaPlayer(vlcPlayer);
+                }
+                if (ledVuMeter != null) {
+                    ledVuMeter.start();
                 }
 
                 if (outgoingTempFile != null && outgoingTempFile.exists()) {

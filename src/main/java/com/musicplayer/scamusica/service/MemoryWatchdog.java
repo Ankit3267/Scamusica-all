@@ -196,9 +196,12 @@ public class MemoryWatchdog {
                 java.io.File[] files = tempDir.listFiles();
                 int deletedCount = 0;
                 long freedBytes = 0;
+                long nowMs = System.currentTimeMillis();
+                long minAgeMs = 30 * 60 * 1000L; // 30 minutes: never delete active or prepared crossfade temp files
                 if (files != null) {
                     for (java.io.File f : files) {
-                        if (f.getName().startsWith("play_") && f.getName().endsWith(".mp3")) {
+                        if (f.getName().startsWith("play_") && f.getName().endsWith(".mp3")
+                                && (nowMs - f.lastModified()) > minAgeMs) {
                             freedBytes += f.length();
                             if (f.delete())
                                 deletedCount++;

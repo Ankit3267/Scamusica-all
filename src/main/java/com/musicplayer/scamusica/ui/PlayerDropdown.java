@@ -14,12 +14,25 @@ import javafx.scene.control.ListView;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.*;
 import org.kordamp.ikonli.javafx.FontIcon;
+import com.musicplayer.scamusica.model.PlaylistSequence;
 
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 public class PlayerDropdown {
+
+    private Function<String, PlaylistSequence> sequenceLookup;
+
+    public void setSequenceLookup(Function<String, PlaylistSequence> sequenceLookup) {
+        this.sequenceLookup = sequenceLookup;
+    }
+
+    public Function<String, PlaylistSequence> getSequenceLookup() {
+        return sequenceLookup;
+    }
     /**
      * Creates a styled playlist selection pill with a dropdown indicator.
      *
@@ -78,6 +91,62 @@ public class PlayerDropdown {
         dropdownList.getStyleClass().add("dropdown-list");
         dropdownList.setPrefHeight(220);
 
+        dropdownList.setCellFactory(lv -> new javafx.scene.control.ListCell<String>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                    setGraphic(null);
+                    setStyle("");
+                } else {
+                    PlaylistSequence seq = (sequenceLookup != null) ? sequenceLookup.apply(item) : null;
+                    HBox row = new HBox(8);
+                    row.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+
+                    Label badge = new Label();
+                    badge.getStyleClass().add("sequence-badge");
+
+                    Label label = new Label(item);
+                    label.getStyleClass().add("sequence-title-label");
+                    label.setMaxWidth(Double.MAX_VALUE);
+                    HBox.setHgrow(label, Priority.ALWAYS);
+
+                    if (seq != null && seq.isDefault()) {
+                        badge.setText("●");
+                        badge.setStyle("-fx-text-fill: #0284C7; -fx-font-size: 14px; -fx-font-weight: bold;");
+                        label.setStyle("-fx-text-fill: #0284C7; -fx-font-weight: bold;");
+                        row.getChildren().addAll(badge, label);
+                    } else if (seq != null && seq.isNormal()) {
+                        badge.setText("●");
+                        badge.setStyle("-fx-text-fill: #16A34A; -fx-font-size: 14px; -fx-font-weight: bold;");
+                        label.setStyle("-fx-text-fill: #16A34A; -fx-font-weight: bold;");
+                        row.getChildren().addAll(badge, label);
+                    } else if (seq != null && seq.isScheduled()) {
+                        badge.setText("⏰");
+                        badge.setStyle("-fx-font-size: 12px;");
+                        label.setStyle("-fx-text-fill: #2c2c39;");
+
+                        String timeStr = "";
+                        if (seq.getStartTime() != null && seq.getEndTime() != null) {
+                            timeStr = "(" + seq.getStartTime() + " - " + seq.getEndTime() + ")";
+                        }
+                        Label timeLbl = new Label(timeStr);
+                        timeLbl.setStyle("-fx-font-size: 11px; -fx-text-fill: #6E68A5; -fx-font-weight: normal;");
+                        row.getChildren().addAll(badge, label, timeLbl);
+                    } else {
+                        badge.setText("●");
+                        badge.setStyle("-fx-text-fill: #16A34A; -fx-font-size: 14px;");
+                        label.setStyle("-fx-text-fill: #16A34A; -fx-font-weight: bold;");
+                        row.getChildren().addAll(badge, label);
+                    }
+
+                    setText(null);
+                    setGraphic(row);
+                }
+            }
+        });
+
         dropdownCard.getChildren().add(dropdownList);
         return dropdownCard;
     }
@@ -116,7 +185,7 @@ public class PlayerDropdown {
                                       Pane rootOverlay,
                                       ImageView img,
                                       Consumer<VBox> hideDropdown) {
-        setupDropdownHandlers(
+        setupDropdownHandlersWithValidation(
                 pill,
                 dropdownCard,
                 masterList,
@@ -131,29 +200,55 @@ public class PlayerDropdown {
     }
 
     /**
+     * Updates the pill text and visual accent according to the selected sequence type.
+     */
+    public void updatePillVisual(HBox pill, String currentSelectionText) {
+        if (pill == null || pill.getChildren().isEmpty()) return;
+        Label selLabel = (Label) pill.getChildren().get(0);
+        PlaylistSequence seq = (sequenceLookup != null) ? sequenceLookup.apply(currentSelectionText) : null;
+        if (seq != null && seq.isDefault()) {
+            selLabel.setText("●  " + currentSelectionText);
+            selLabel.setStyle("-fx-text-fill: #0284C7; -fx-font-weight: bold;");
+            pill.setStyle("-fx-border-color: #0284C7; -fx-border-width: 1.5; -fx-border-radius: 8; -fx-background-radius: 8;");
+        } else if (seq != null && seq.isNormal()) {
+            selLabel.setText("●  " + currentSelectionText);
+            selLabel.setStyle("-fx-text-fill: #16A34A; -fx-font-weight: bold;");
+            pill.setStyle("-fx-border-color: #16A34A; -fx-border-width: 1.5; -fx-border-radius: 8; -fx-background-radius: 8;");
+        } else if (seq != null && seq.isScheduled()) {
+            selLabel.setText("⏰  " + currentSelectionText);
+            selLabel.setStyle("-fx-text-fill: #2c2c39; -fx-font-weight: bold;");
+            pill.setStyle("-fx-border-color: #6E68A5; -fx-border-width: 1.2; -fx-border-radius: 8; -fx-background-radius: 8;");
+        } else {
+            selLabel.setText(currentSelectionText != null ? currentSelectionText : "");
+            selLabel.setStyle("");
+            pill.setStyle("");
+        }
+    }
+
+    /**
      * Sets up mouse event handlers for the dropdown functionality.
      *
-     * @param pill              The pill that triggers the dropdown
-     * @param dropdownCard      The dropdown card to show/hide
-     * @param masterList        Complete list of all available items
-     * @param viewItems         Observable list of items currently in view
-     * @param currentSelection  Array containing the currently selected item
-     * @param scene             The application scene
-     * @param rootOverlay       The root overlay pane
-     * @param img               Reference image for positioning
-     * @param hideDropdown      Callback to hide the dropdown
-     * @param onPlaylistChanged Callback fired when a playlist is selected (may be null)
+     * @param pill                      The pill that triggers the dropdown
+     * @param dropdownCard              The dropdown card to show/hide
+     * @param masterList                Complete list of all available items
+     * @param viewItems                 Observable list of items currently in view
+     * @param currentSelection          Array containing the currently selected item
+     * @param scene                     The application scene
+     * @param rootOverlay               The root overlay pane
+     * @param img                       Reference image for positioning
+     * @param hideDropdown              Callback to hide the dropdown
+     * @param onPlaylistChangeRequested Callback evaluating selection (returns true if allowed, false if blocked)
      */
-    public void setupDropdownHandlers(HBox pill,
-                                      VBox dropdownCard,
-                                      List<String> masterList,
-                                      ObservableList<String> viewItems,
-                                      String[] currentSelection,
-                                      Scene scene,
-                                      Pane rootOverlay,
-                                      ImageView img,
-                                      Consumer<VBox> hideDropdown,
-                                      Consumer<String> onPlaylistChanged) {
+    public void setupDropdownHandlersWithValidation(HBox pill,
+                                                    VBox dropdownCard,
+                                                    List<String> masterList,
+                                                    ObservableList<String> viewItems,
+                                                    String[] currentSelection,
+                                                    Scene scene,
+                                                    Pane rootOverlay,
+                                                    ImageView img,
+                                                    Consumer<VBox> hideDropdown,
+                                                    Predicate<String> onPlaylistChangeRequested) {
 
         @SuppressWarnings("unchecked")
         ListView<String> dropdownList = (ListView<String>) dropdownCard.getChildren().get(0);
@@ -161,9 +256,16 @@ public class PlayerDropdown {
         dropdownList.setOnMouseClicked(e -> {
             String sel = dropdownList.getSelectionModel().getSelectedItem();
             if (sel != null) {
-                currentSelection[0] = sel;
+                if (onPlaylistChangeRequested != null) {
+                    boolean allowed = onPlaylistChangeRequested.test(sel);
+                    if (!allowed) {
+                        hideDropdown.accept(dropdownCard);
+                        return;
+                    }
+                }
 
-                ((Label) pill.getChildren().get(0)).setText(currentSelection[0]);
+                currentSelection[0] = sel;
+                updatePillVisual(pill, currentSelection[0]);
 
                 viewItems.setAll(
                         masterList.stream()
@@ -172,10 +274,6 @@ public class PlayerDropdown {
                 );
 
                 hideDropdown.accept(dropdownCard);
-
-                if (onPlaylistChanged != null) {
-                    onPlaylistChanged.accept(sel);
-                }
             }
         });
 
@@ -205,6 +303,38 @@ public class PlayerDropdown {
                 hideDropdown.accept(dropdownCard);
             }
         });
+    }
+
+    /**
+     * Sets up mouse event handlers with a Consumer callback (backward compatible).
+     */
+    public void setupDropdownHandlers(HBox pill,
+                                      VBox dropdownCard,
+                                      List<String> masterList,
+                                      ObservableList<String> viewItems,
+                                      String[] currentSelection,
+                                      Scene scene,
+                                      Pane rootOverlay,
+                                      ImageView img,
+                                      Consumer<VBox> hideDropdown,
+                                      Consumer<String> onPlaylistChanged) {
+        setupDropdownHandlersWithValidation(
+                pill,
+                dropdownCard,
+                masterList,
+                viewItems,
+                currentSelection,
+                scene,
+                rootOverlay,
+                img,
+                hideDropdown,
+                sel -> {
+                    if (onPlaylistChanged != null) {
+                        onPlaylistChanged.accept(sel);
+                    }
+                    return true;
+                }
+        );
     }
 
     /**

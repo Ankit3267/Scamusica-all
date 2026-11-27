@@ -3,9 +3,12 @@ package com.musicplayer.scamusica.model;
 import java.util.Objects;
 
 public class PlaylistSequence {
+    private Integer id;
     private String title;
     private String startTime;
     private String endTime;
+    private String scheduleType;
+    private boolean isActiveNormal;
 
     public PlaylistSequence() {
     }
@@ -14,6 +17,25 @@ public class PlaylistSequence {
         this.title = title;
         this.startTime = startTime;
         this.endTime = endTime;
+        this.scheduleType = (startTime != null && endTime != null) ? "scheduled" : "normal";
+        this.isActiveNormal = false;
+    }
+
+    public PlaylistSequence(Integer id, String title, String startTime, String endTime, String scheduleType, boolean isActiveNormal) {
+        this.id = id;
+        this.title = title;
+        this.startTime = startTime;
+        this.endTime = endTime;
+        this.scheduleType = scheduleType != null ? scheduleType : ((startTime != null && endTime != null) ? "scheduled" : "normal");
+        this.isActiveNormal = isActiveNormal;
+    }
+
+    public Integer getId() {
+        return id;
+    }
+
+    public void setId(Integer id) {
+        this.id = id;
     }
 
     public String getTitle() {
@@ -40,27 +62,61 @@ public class PlaylistSequence {
         this.endTime = endTime;
     }
 
+    public String getScheduleType() {
+        return scheduleType;
+    }
+
+    public void setScheduleType(String scheduleType) {
+        this.scheduleType = scheduleType;
+    }
+
+    public boolean isActiveNormal() {
+        return isActiveNormal;
+    }
+
+    public void setActiveNormal(boolean activeNormal) {
+        isActiveNormal = activeNormal;
+    }
+
+    public boolean isScheduled() {
+        return "scheduled".equalsIgnoreCase(scheduleType) || (startTime != null && endTime != null);
+    }
+
+    public boolean isDefault() {
+        return "default".equalsIgnoreCase(scheduleType) || "Default".equalsIgnoreCase(title);
+    }
+
+    public boolean isNormal() {
+        return !isScheduled() && !isDefault();
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
         if (o == null || getClass() != o.getClass()) return false;
         PlaylistSequence that = (PlaylistSequence) o;
-        return Objects.equals(title, that.title) &&
+        return Objects.equals(id, that.id) &&
+               Objects.equals(title, that.title) &&
                Objects.equals(startTime, that.startTime) &&
-               Objects.equals(endTime, that.endTime);
+               Objects.equals(endTime, that.endTime) &&
+               Objects.equals(scheduleType, that.scheduleType) &&
+               isActiveNormal == that.isActiveNormal;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(title, startTime, endTime);
+        return Objects.hash(id, title, startTime, endTime, scheduleType, isActiveNormal);
     }
 
     @Override
     public String toString() {
         return "PlaylistSequence{" +
-                "title='" + title + '\'' +
+                "id=" + id +
+                ", title='" + title + '\'' +
                 ", startTime='" + startTime + '\'' +
                 ", endTime='" + endTime + '\'' +
+                ", scheduleType='" + scheduleType + '\'' +
+                ", isActiveNormal=" + isActiveNormal +
                 '}';
     }
 }

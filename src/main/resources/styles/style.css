@@ -173,6 +173,29 @@
     -fx-background-color: rgba(126, 97, 204, 0.06);
 }
 
+.sequence-badge {
+    -fx-alignment: center;
+}
+
+.sequence-title-label {
+    -fx-font-family: "Poppins", "Noto Sans", System;
+    -fx-font-size: 14px;
+}
+
+.normal-sequence-cell {
+    -fx-text-fill: #16A34A;
+}
+
+.scheduled-sequence-cell {
+    -fx-text-fill: #2c2c39;
+}
+
+.sequence-time-label {
+    -fx-font-size: 11px;
+    -fx-text-fill: #6E68A5;
+    -fx-padding: 0 4 0 0;
+}
+
 .dropdown-list .scroll-bar {
     -fx-pref-width: 0;
     -fx-opacity: 0;

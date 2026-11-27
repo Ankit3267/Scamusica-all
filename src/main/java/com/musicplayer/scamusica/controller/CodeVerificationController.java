@@ -346,8 +346,11 @@ public class CodeVerificationController extends Application {
                                 + "\"deviceId\": \"" + deviceId + "\""
                                 + "}";
 
+                        String targetUrl = Utility.BASE_URL.get() + Utility.VERIFY_LICENSE_CODE.get();
+                        AppLogger.log("[LicenseVerify] Target URL: " + targetUrl);
+
                         HttpRequest request = HttpRequest.newBuilder()
-                                .uri(URI.create(Utility.BASE_URL.get() + Utility.VERIFY_LICENSE_CODE.get()))
+                                .uri(URI.create(targetUrl))
                                 .timeout(Duration.ofSeconds(8))
                                 .header("Content-Type", "application/json")
                                 .POST(HttpRequest.BodyPublishers.ofString(requestBody))
@@ -356,8 +359,23 @@ public class CodeVerificationController extends Application {
                         HttpResponse<String> response =
                                 client.send(request, HttpResponse.BodyHandlers.ofString());
 
+                        AppLogger.log("[LicenseVerify] Response HTTP Status: " + response.statusCode());
+                        AppLogger.log("[LicenseVerify] Response Body: " + response.body());
+
+                        String respBody = response.body();
+                        if (respBody == null || !respBody.trim().startsWith("{")) {
+                            AppLogger.log("[LicenseVerify] Invalid response format (expected JSON): " + respBody);
+                            Platform.runLater(() -> {
+                                messageText.setFill(Color.RED);
+                                System.err.println("error: Expected JSON response but received HTTP "
+                                        + response.statusCode() + ": " + respBody);
+                                messageText.textProperty().bind(LanguageManager.createStringBinding("text.activationError"));
+                            });
+                            return;
+                        }
+
                         ObjectMapper mapper = new ObjectMapper();
-                        JsonNode jsonNode = mapper.readTree(response.body());
+                        JsonNode jsonNode = mapper.readTree(respBody);
                         boolean success = jsonNode.get("success").asBoolean();
                         String message = jsonNode.get("message").asText();
 
