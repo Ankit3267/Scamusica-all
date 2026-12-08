@@ -93,7 +93,6 @@ public class DownloadManager {
     public void queueDownload(int songId) {
         if (!cancelled) {
             if (activeDownloads.add(songId)) {
-                AppLogger.log("[DOWNLOAD] Queued: " + songId);
                 downloadQueue.offer(songId);
             }
         }
@@ -134,8 +133,6 @@ public class DownloadManager {
     }
 
     private void processDownload(Integer id) {
-        AppLogger.log("[DOWNLOAD] Starting: " + id);
-        
         if (cancelledIds.remove(id)) {
             AppLogger.log("[DOWNLOAD] Skipping cancelled download: " + id);
             activeDownloads.remove(id);
@@ -150,7 +147,6 @@ public class DownloadManager {
             File outFile = new File(baseDir, "song-" + id + ".dat");
 
             if (outFile.exists() && outFile.length() > MIN_VALID_FILE_SIZE) {
-                AppLogger.log("[DOWNLOAD][SKIP] Already exists: " + id);
                 if (listener != null) listener.onDownloadSkipped(id, outFile);
                 activeDownloads.remove(id); // 🔥 IMPORTANT
                 retryCounts.remove(id);
