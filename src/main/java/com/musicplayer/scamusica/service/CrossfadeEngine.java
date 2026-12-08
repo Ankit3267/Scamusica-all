@@ -60,6 +60,7 @@ public class CrossfadeEngine {
 
     // Crossfade runtime state
     private volatile boolean isCrossfading = false;
+    private final java.util.concurrent.atomic.AtomicBoolean triggerPending = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final ScheduledExecutorService fadeExecutor;
     private ScheduledFuture<?> fadeTask = null;
 
@@ -188,7 +189,7 @@ public class CrossfadeEngine {
                 + " [Path: " + mediaPath + "]");
     }
 
-    public synchronized boolean hasPreparedTrack() {
+    public boolean hasPreparedTrack() {
         return preparedTrack != null && preparedMediaPath != null;
     }
 
@@ -238,9 +239,17 @@ public class CrossfadeEngine {
 
         long remainingMs = totalDurationMs - currentTimeMs;
         if (remainingMs <= crossfadeDurationMs && remainingMs > 0) {
-            AppLogger.log("[CrossfadeEngine] Triggering crossfade! Remaining: " + remainingMs + "ms, Duration: " + crossfadeDurationMs + "ms");
-            startCrossfade();
-            return true;
+            if (triggerPending.compareAndSet(false, true)) {
+                AppLogger.log("[CrossfadeEngine] Triggering crossfade! Remaining: " + remainingMs + "ms, Duration: " + crossfadeDurationMs + "ms");
+                fadeExecutor.execute(() -> {
+                    try {
+                        startCrossfade();
+                    } finally {
+                        triggerPending.set(false);
+                    }
+                });
+                return true;
+            }
         }
 
         return false;
@@ -351,17 +360,17 @@ public class CrossfadeEngine {
         }
     }
 
-    private synchronized void completeCrossfade(MediaPlayer outgoingPlayer,
-                                               MediaPlayer incomingPlayer,
-                                               PlaylistTrack incomingTrack,
-                                               File incomingTempFile,
-                                               File outgoingTempFile) {
-        if (fadeTask != null) {
-            fadeTask.cancel(false);
-            fadeTask = null;
-        }
+    private void completeCrossfade(MediaPlayer outgoingPlayer,
+                                   MediaPlayer incomingPlayer,
+                                   PlaylistTrack incomingTrack,
+                                   File incomingTempFile,
+                                   File outgoingTempFile) {
+        synchronized (this) {
+            if (fadeTask != null) {
+                fadeTask.cancel(false);
+                fadeTask = null;
+            }
 
-        try {
             // Swap player references BEFORE stopping outgoingPlayer so its stopped() event is ignored
             MediaPlayer tempPlayer = activePlayer;
             activePlayer = standbyPlayer;
@@ -373,12 +382,14 @@ public class CrossfadeEngine {
 
             activeTempFile = incomingTempFile;
             isCrossfading = false;
+            triggerPending.set(false);
+        }
 
-            // Set final volume state
+        try {
+            // Set final volume state and stop outgoingPlayer OUTSIDE synchronized lock to prevent Windows LibVLC deadlock
             outgoingPlayer.audio().setVolume(0);
             incomingPlayer.audio().setVolume(com.musicplayer.scamusica.controller.PlayerController.toSafeVlcVolume(targetVolume));
 
-            // Stop outgoing player
             outgoingPlayer.controls().stop();
 
             AppLogger.log("[CrossfadeEngine] Crossfade complete! Swapped active player.");
@@ -397,6 +408,7 @@ public class CrossfadeEngine {
         } catch (Exception e) {
             AppLogger.log("[CrossfadeEngine] Error completing crossfade: " + e.getMessage());
             isCrossfading = false;
+            triggerPending.set(false);
         }
     }
 
@@ -412,6 +424,7 @@ public class CrossfadeEngine {
      * Cancels any active crossfade with option to clear prepared track.
      */
     public synchronized void cancelCrossfade(boolean clearPrepared) {
+        triggerPending.set(false);
         if (fadeTask != null) {
             fadeTask.cancel(true);
             fadeTask = null;
