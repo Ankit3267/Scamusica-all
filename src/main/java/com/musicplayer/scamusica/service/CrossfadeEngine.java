@@ -293,7 +293,8 @@ public class CrossfadeEngine {
         AppLogger.log("[CrossfadeEngine] Starting crossfade into: " + (incomingTrack != null ? incomingTrack.getTitle() : "Unknown"));
 
         try {
-            // 1. Start incoming player at volume 0
+            // 1. Mute incoming player before play() to prevent Windows audio-open volume burst, then start at volume 0
+            incomingPlayer.audio().setMute(true);
             incomingPlayer.audio().setVolume(0);
             incomingPlayer.media().play(mediaPath);
             incomingPlayer.audio().setVolume(0);
@@ -314,6 +315,9 @@ public class CrossfadeEngine {
             final int effectiveDurationMs = Math.max(500, durationMs);
             final int totalSteps = Math.max(1, effectiveDurationMs / tickMs);
             final AtomicInteger currentStep = new AtomicInteger(0);
+            final AtomicInteger lastOutVol = new AtomicInteger(-1);
+            final AtomicInteger lastInVol = new AtomicInteger(-1);
+            final java.util.concurrent.atomic.AtomicBoolean incomingUnmuted = new java.util.concurrent.atomic.AtomicBoolean(false);
 
             if (fadeTask != null && !fadeTask.isDone()) {
                 fadeTask.cancel(true);
@@ -322,6 +326,18 @@ public class CrossfadeEngine {
             fadeTask = fadeExecutor.scheduleAtFixedRate(() -> {
                 try {
                     int step = currentStep.incrementAndGet();
+
+                    if (!incomingUnmuted.get()) {
+                        boolean playingNow = false;
+                        try {
+                            playingNow = incomingPlayer.status().isPlaying();
+                        } catch (Exception ignored) {}
+                        if (playingNow || step >= 6) {
+                            incomingPlayer.audio().setVolume(0);
+                            incomingPlayer.audio().setMute(false);
+                            incomingUnmuted.set(true);
+                        }
+                    }
 
                     if (step >= totalSteps || !isCrossfading) {
                         // Fade completed
@@ -337,14 +353,15 @@ public class CrossfadeEngine {
                     double outFactor = Math.cos(progress * (Math.PI / 2.0));
                     double inFactor = Math.sin(progress * (Math.PI / 2.0));
 
-                    int outVol = (int) Math.round(baseVol * outFactor);
-                    int inVol = (int) Math.round(baseVol * inFactor);
+                    int outVol = Math.max(0, Math.min(baseVol, (int) Math.round(baseVol * outFactor)));
+                    int inVol = Math.max(0, Math.min(baseVol, (int) Math.round(baseVol * inFactor)));
 
-                    outVol = Math.max(0, Math.min(baseVol, outVol));
-                    inVol = Math.max(0, Math.min(baseVol, inVol));
-
-                    outgoingPlayer.audio().setVolume(outVol);
-                    incomingPlayer.audio().setVolume(inVol);
+                    if (outVol != lastOutVol.getAndSet(outVol)) {
+                        outgoingPlayer.audio().setVolume(outVol);
+                    }
+                    if (inVol != lastInVol.getAndSet(inVol)) {
+                        incomingPlayer.audio().setVolume(inVol);
+                    }
 
                 } catch (Exception ex) {
                     AppLogger.log("[CrossfadeEngine] Error in fade step: " + ex.getMessage());
@@ -388,6 +405,7 @@ public class CrossfadeEngine {
         try {
             // Set final volume state and stop outgoingPlayer OUTSIDE synchronized lock to prevent Windows LibVLC deadlock
             outgoingPlayer.audio().setVolume(0);
+            incomingPlayer.audio().setMute(false);
             incomingPlayer.audio().setVolume(com.musicplayer.scamusica.controller.PlayerController.toSafeVlcVolume(targetVolume));
 
             outgoingPlayer.controls().stop();
@@ -443,6 +461,7 @@ public class CrossfadeEngine {
 
             try {
                 if (activePlayer != null) {
+                    activePlayer.audio().setMute(false);
                     activePlayer.audio().setVolume(com.musicplayer.scamusica.controller.PlayerController.toSafeVlcVolume(targetVolume));
                 }
             } catch (Exception ignored) {}

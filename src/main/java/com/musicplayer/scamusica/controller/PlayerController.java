@@ -215,7 +215,8 @@ public class PlayerController extends Application {
         });
 
         try {
-            MediaPlayerFactory factory = new MediaPlayerFactory(
+            boolean isWindows = System.getProperty("os.name", "").toLowerCase().contains("win");
+            java.util.List<String> vlcArgs = new java.util.ArrayList<>(java.util.Arrays.asList(
                     "--no-video",
                     // ReplayGain with safe fallback for un-tagged tracks
                     "--audio-replay-gain-mode=track",
@@ -231,7 +232,12 @@ public class PlayerController extends Application {
                     "--compressor-ratio=12.0",
                     "--compressor-knee=1.5",
                     "--compressor-makeup-gain=0.0"
-            );
+            ));
+            if (isWindows) {
+                // DirectSound provides independent per-player volume control on Windows without WASAPI/mmdevice volume spikes
+                vlcArgs.add("--aout=directsound");
+            }
+            MediaPlayerFactory factory = new MediaPlayerFactory(vlcArgs.toArray(new String[0]));
             crossfadeEngine = new CrossfadeEngine(factory);
             vlcPlayer = crossfadeEngine.getActivePlayer();
             vlcPlayerComponent = crossfadeEngine.getActiveComponent();
