@@ -5,8 +5,8 @@ public enum Utility {
     // Local Backend API URL (port 5010 from sca-musica/.env):
     // BASE_URL("http://localhost:5010"),
     // Remote URLs (uncomment when switching back to live/cloud):
-//    BASE_URL("https://apilive.scamusica.com"),
-     BASE_URL("https://api.scamusica.com"),
+    BASE_URL("https://apilive.scamusica.com"),
+//     BASE_URL("https://api.scamusica.com"),
     // BASE_URL("https://rtas5010.elb.cisinlive.com"),
 
     MUSIC_PATH("/public/music/"),

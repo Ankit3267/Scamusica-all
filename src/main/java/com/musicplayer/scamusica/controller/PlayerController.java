@@ -155,6 +155,7 @@ public class PlayerController extends Application {
     private List<PlaylistSequence> currentSequences = new ArrayList<>();
     private volatile boolean isSequenceFadeInPending = false;
     private volatile boolean isSequenceSwitching = false;
+    private volatile String pendingSequenceAfterAd = null;
 
     private AdScheduler adScheduler;
     private AdPlayer adPlayer;
@@ -1345,8 +1346,17 @@ public class PlayerController extends Application {
         }
     }
 
+    private boolean isAdPlayingOrResuming() {
+        return isResumingSongFromAd || (adPlayer != null && (adPlayer.isPlayingAd() || adPlayer.isSongPausedForAds()));
+    }
+
     private void switchToSequenceWithFade(String nextSequence) {
         if (nextSequence == null || nextSequence.equals(currentPlaylistName) || isSequenceSwitching) return;
+        if (isAdPlayingOrResuming()) {
+            pendingSequenceAfterAd = nextSequence;
+            AppLogger.log("[SequenceSwitch] Ad is currently playing — deferring sequence switch until ad finishes: " + nextSequence);
+            return;
+        }
         isSequenceSwitching = true;
 
         uk.co.caprica.vlcj.player.base.MediaPlayer activeMp =
@@ -1533,6 +1543,11 @@ public class PlayerController extends Application {
 
     private void switchToSequence(String nextSequence) {
         if (nextSequence == null || nextSequence.equals(currentPlaylistName)) return;
+        if (isAdPlayingOrResuming()) {
+            pendingSequenceAfterAd = nextSequence;
+            AppLogger.log("[SequenceSwitch] Ad is currently playing — deferring sequence switch until ad finishes: " + nextSequence);
+            return;
+        }
 
         currentPlaylistName = nextSequence;
         playlistCurrent[0] = nextSequence;
@@ -1675,6 +1690,31 @@ public class PlayerController extends Application {
             @Override
             public void onSongResumed() {
                 AppLogger.log("[AdPlayer] Song resuming after ad");
+                if (pendingSequenceAfterAd != null) {
+                    final String deferredSeq = pendingSequenceAfterAd;
+                    pendingSequenceAfterAd = null;
+                    isResumingSongFromAd = false;
+                    AppLogger.log("[AdPlayer] Executing deferred sequence switch after ad: " + deferredSeq);
+                    Platform.runLater(() -> {
+                        int originalVol = Math.max(0, Math.min(100, (int) prefs.getDouble(PREF_VOLUME, DEFAULT_SAFE_VOLUME)));
+                        if (vlcPlayer != null) {
+                            try {
+                                vlcPlayer.audio().setVolume(toSafeVlcVolume(originalVol));
+                            } catch (Exception ignored) {}
+                        }
+                        if (crossfadeEngine != null) {
+                            crossfadeEngine.setTargetVolume(originalVol);
+                        }
+                        if (globalBottomBar != null && controlsUtil != null) {
+                            Slider volumeSlider = controlsUtil.getVolumeSlider(globalBottomBar);
+                            if (volumeSlider != null) {
+                                volumeSlider.setValue(originalVol);
+                            }
+                        }
+                        switchToSequence(deferredSeq);
+                    });
+                    return;
+                }
                 isResumingSongFromAd = true;
 
                 Platform.runLater(() -> {
