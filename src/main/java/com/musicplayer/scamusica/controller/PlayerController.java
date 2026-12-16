@@ -790,6 +790,14 @@ public class PlayerController extends Application {
                 try {
                     if (!msg.has("type")) return;
                     String type = msg.get("type").getAsString();
+                    if ("ACTIVATE_NORMAL_SEQUENCE".equals(type) || "DEACTIVATE_NORMAL_SEQUENCE".equals(type)) {
+                        Integer targetPlayerId = msg.has("playerId") && !msg.get("playerId").isJsonNull()
+                                ? msg.get("playerId").getAsInt() : null;
+                        Integer selfPlayerId = com.musicplayer.scamusica.manager.SessionManager.getUserId();
+                        if (targetPlayerId != null && selfPlayerId != null && !targetPlayerId.equals(selfPlayerId)) {
+                            return; // Event intended for a different player
+                        }
+                    }
                     if ("ACTIVATE_NORMAL_SEQUENCE".equals(type)) {
                         String targetTitle = msg.has("sequenceTitle") && !msg.get("sequenceTitle").isJsonNull()
                                 ? msg.get("sequenceTitle").getAsString() : null;
