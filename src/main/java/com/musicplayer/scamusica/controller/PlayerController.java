@@ -3638,10 +3638,6 @@ public class PlayerController extends Application {
                                 albumImageView.setImage(defaultAlbumImage);
                             }
                         }
-
-                        if (globalProgressSlider != null) {
-                            globalProgressSlider.setValue(0);
-                        }
                     }
                 } catch (Exception ex) {
                     AppLogger.log("[CROSSFADE] Error updating UI on crossfade start: " + ex.getMessage());
@@ -3651,6 +3647,9 @@ public class PlayerController extends Application {
             @Override
             public void onCrossfadeCompleted(MediaPlayer newActivePlayer, PlaylistTrack currentTrack, File outgoingTempFile) {
                 AppLogger.log("[CROSSFADE] Transition completed into active player: " + (currentTrack != null ? currentTrack.getTitle() : ""));
+                if (globalProgressSlider != null) globalProgressSlider.setValue(0);
+                if (globalLeftTime != null) globalLeftTime.setText("00:00");
+                if (globalRightTime != null) globalRightTime.setText("-00:00");
                 vlcPlayer = newActivePlayer;
                 vlcPlayerComponent = crossfadeEngine.getActiveComponent();
                 if (adPlayer != null) {
