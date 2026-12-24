@@ -128,6 +128,12 @@ public class PlaylistApiService {
                     if (seqTitle != null && !seqTitle.trim().isEmpty()) {
                         Integer seqId = seqObj.has("id") && !seqObj.get("id").isJsonNull() 
                                 ? seqObj.get("id").getAsInt() : null;
+                        String startDate = seqObj.has("start_date") && !seqObj.get("start_date").isJsonNull()
+                                ? seqObj.get("start_date").getAsString() : null;
+                        String endDate = seqObj.has("end_date") && !seqObj.get("end_date").isJsonNull()
+                                ? seqObj.get("end_date").getAsString() : null;
+                        if (startDate != null && startDate.length() >= 10) startDate = startDate.substring(0, 10);
+                        if (endDate != null && endDate.length() >= 10) endDate = endDate.substring(0, 10);
                         String startTime = seqObj.has("start_time") && !seqObj.get("start_time").isJsonNull() 
                                 ? seqObj.get("start_time").getAsString() : null;
                         String endTime = seqObj.has("end_time") && !seqObj.get("end_time").isJsonNull() 
@@ -138,7 +144,10 @@ public class PlaylistApiService {
                         boolean isActiveNormal = seqObj.has("is_active_normal") && !seqObj.get("is_active_normal").isJsonNull()
                                 && seqObj.get("is_active_normal").getAsBoolean();
                                 
-                        result.add(new PlaylistSequence(seqId, seqTitle, startTime, endTime, scheduleType, isActiveNormal));
+                        PlaylistSequence seq = new PlaylistSequence(seqId, seqTitle, startTime, endTime, scheduleType, isActiveNormal);
+                        seq.setStartDate(startDate);
+                        seq.setEndDate(endDate);
+                        result.add(seq);
                     }
                 }
             }

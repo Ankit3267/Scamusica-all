@@ -5,6 +5,8 @@ import java.util.Objects;
 public class PlaylistSequence {
     private Integer id;
     private String title;
+    private String startDate;
+    private String endDate;
     private String startTime;
     private String endTime;
     private String scheduleType;
@@ -44,6 +46,22 @@ public class PlaylistSequence {
 
     public void setTitle(String title) {
         this.title = title;
+    }
+
+    public String getStartDate() {
+        return startDate;
+    }
+
+    public void setStartDate(String startDate) {
+        this.startDate = startDate;
+    }
+
+    public String getEndDate() {
+        return endDate;
+    }
+
+    public void setEndDate(String endDate) {
+        this.endDate = endDate;
     }
 
     public String getStartTime() {
@@ -97,6 +115,8 @@ public class PlaylistSequence {
         PlaylistSequence that = (PlaylistSequence) o;
         return Objects.equals(id, that.id) &&
                Objects.equals(title, that.title) &&
+               Objects.equals(startDate, that.startDate) &&
+               Objects.equals(endDate, that.endDate) &&
                Objects.equals(startTime, that.startTime) &&
                Objects.equals(endTime, that.endTime) &&
                Objects.equals(scheduleType, that.scheduleType) &&
@@ -105,7 +125,7 @@ public class PlaylistSequence {
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, title, startTime, endTime, scheduleType, isActiveNormal);
+        return Objects.hash(id, title, startDate, endDate, startTime, endTime, scheduleType, isActiveNormal);
     }
 
     @Override

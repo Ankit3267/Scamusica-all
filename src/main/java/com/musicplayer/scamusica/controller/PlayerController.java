@@ -992,6 +992,28 @@ public class PlayerController extends Application {
             final List<String> titlesForCleanup = new ArrayList<>(serverTitles);
             asyncExecutor.submit(() -> {
                 try {
+                    // Pre-cache tracks, download sequences, and queue song files for all assigned/upcoming sequences
+                    for (String seqTitle : titlesForCleanup) {
+                        if (seqTitle == null || seqTitle.equals(currentPlaylistName)) continue;
+                        try {
+                            List<PlaylistTrack> preTracks = apiService.fetchTracksForGenre(seqTitle);
+                            apiService.fetchDownloadSequenceForGenre(seqTitle);
+                            if (downloadManager != null && preTracks != null) {
+                                for (PlaylistTrack pt : preTracks) {
+                                    if (pt == null || pt.getId() == null) continue;
+                                    File songFile = new File(SONGS_DIR, "song-" + pt.getId() + ".dat");
+                                    if (!songFile.exists() || songFile.length() <= 10_000) {
+                                        if (pt.getUrl() != null) {
+                                            downloadManager.registerFallbackUrl(pt.getId(), pt.getUrl());
+                                        }
+                                        downloadManager.queueDownload(pt.getId());
+                                    }
+                                }
+                            }
+                        } catch (Exception preEx) {
+                            AppLogger.log("[SYNC] Pre-cache failed for '" + seqTitle + "': " + preEx.getMessage());
+                        }
+                    }
                     cleanupOrphanedSequences(titlesForCleanup);
                 } catch (Exception e) {
                     AppLogger.log("[SYNC] Orphaned sequence cleanup failed: " + e.getMessage());
@@ -1245,10 +1267,20 @@ public class PlayerController extends Application {
 
     private PlaylistSequence getActiveScheduledSequence() {
         if (currentSequences == null || currentSequences.isEmpty()) return null;
-        java.time.LocalTime now = java.time.LocalTime.now(java.time.ZoneId.of("UTC"));
+        java.time.ZoneId utc = java.time.ZoneId.of("UTC");
+        java.time.LocalDate today = java.time.LocalDate.now(utc);
+        java.time.LocalTime now = java.time.LocalTime.now(utc);
         for (PlaylistSequence seq : currentSequences) {
             if (seq.isScheduled() && seq.getStartTime() != null && seq.getEndTime() != null) {
                 try {
+                    if (seq.getStartDate() != null && !seq.getStartDate().trim().isEmpty()) {
+                        java.time.LocalDate sd = java.time.LocalDate.parse(seq.getStartDate().trim().substring(0, 10));
+                        if (today.isBefore(sd)) continue;
+                    }
+                    if (seq.getEndDate() != null && !seq.getEndDate().trim().isEmpty()) {
+                        java.time.LocalDate ed = java.time.LocalDate.parse(seq.getEndDate().trim().substring(0, 10));
+                        if (today.isAfter(ed)) continue;
+                    }
                     java.time.LocalTime start = java.time.LocalTime.parse(seq.getStartTime());
                     java.time.LocalTime end = java.time.LocalTime.parse(seq.getEndTime());
                     boolean isActive;
@@ -1519,7 +1551,8 @@ public class PlayerController extends Application {
                                 @Override public void onDownloadCompleted(int songId, File outputFile) {
                                     asyncExecutor.submit(() -> {
                                         recomputeGlobalCountAndUpdateUI(true);
-                                        currentGenreDownloadedCount.incrementAndGet();
+                                        int updatedCount = countExistingSongFiles(new HashSet<>(currentDownloadSequence));
+                                        currentGenreDownloadedCount.set(updatedCount);
                                         Platform.runLater(() -> {
                                             currentFileProgressFraction = 0.0;
                                             updateGenreDownloadLabel(globalDownloadLabel);
@@ -2341,7 +2374,8 @@ public class PlayerController extends Application {
                             public void onDownloadCompleted(int songId, File outputFile) {
                                 asyncExecutor.submit(() -> {
                                     recomputeGlobalCountAndUpdateUI(true);
-                                    int newGenreCount = currentGenreDownloadedCount.incrementAndGet();
+                                    int newGenreCount = countExistingSongFiles(new HashSet<>(currentDownloadSequence));
+                                    currentGenreDownloadedCount.set(newGenreCount);
 
                                     Platform.runLater(() -> {
                                         currentFileProgressFraction = 0.0;
